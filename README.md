@@ -159,10 +159,10 @@ The central service must speak standard OIDC: discovery, the `password` grant (c
 ```ts
 const presigner = createPresigner({ bucket, region, endpoint, forcePathStyle, credentials });
 const target = await presigner.presign({ filename, contentType, size, maxBytes, allowedTypes });
-// → { upload_uuid, s3_key: "uploads/<uuid>/<safe-name>", presign_url, fields }
+// → { upload_uuid, s3_key: "uploads/<uuid>/<safe-name>", presign_url }   (a presigned PUT)
 ```
 
-The signed policy pins the content type and the size range. A file that is too big or of a type not in `allowedTypes` gets a 422.
+The browser PUTs the file to `presign_url` with the same `Content-Type`. The signature pins the content type and the exact size, so storage rejects anything else. It is a PUT, not a POST policy, because S3-compatible stores such as Backblaze B2 do not support browser POST uploads; the bucket CORS must allow `PUT` from every app origin. A file that is too big or of a type not in `allowedTypes` gets a 422.
 
 Downloads and existence checks:
 

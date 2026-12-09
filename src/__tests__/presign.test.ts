@@ -1,4 +1,4 @@
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { presignResponseSchema } from "@mono/auth";
 import { AppError } from "../errors.js";
@@ -26,25 +26,37 @@ async function caught(promise: Promise<unknown>) {
   return error as AppError;
 }
 
+function lastSign() {
+  return vi.mocked(getSignedUrl).mock.calls.at(-1) as unknown as [
+    unknown,
+    PutObjectCommand,
+    { expiresIn: number; signableHeaders: Set<string> },
+  ];
+}
+
 describe("createPresigner", () => {
+  beforeEach(() => vi.mocked(getSignedUrl).mockClear());
+
   it("returns the presign shape @mono/auth parses", async () => {
     const res = await presigner.presign({ ...PDF, filename: "my file?.pdf", size: 1000 });
     expect(presignResponseSchema.safeParse(res).success).toBe(true);
     expect(res.s3_key).toMatch(/^uploads\/[0-9a-f-]{36}\/my_file_\.pdf$/);
     expect(res.s3_key).toContain(res.upload_uuid);
-    expect(res.presign_url).toContain("uploads-bucket");
+    expect(res.presign_url).toBe("https://signed.example/get");
   });
 
-  it("binds content type and size range into the signed policy", async () => {
+  it("signs a PUT pinned to the key, content type and exact size", async () => {
     const res = await presigner.presign({ ...PDF, filename: "a.pdf", size: 10 });
-    expect(res.fields?.["Content-Type"]).toBe("application/pdf");
-    const policy = JSON.parse(Buffer.from(String(res.fields?.Policy), "base64").toString());
-    expect(policy.conditions).toEqual(
-      expect.arrayContaining([
-        ["content-length-range", 1, 5_000_000],
-        { "Content-Type": "application/pdf" },
-      ])
-    );
+    const [, command, options] = lastSign();
+    expect(command).toBeInstanceOf(PutObjectCommand);
+    expect(command.input).toEqual({
+      Bucket: "uploads-bucket",
+      Key: res.s3_key,
+      ContentType: "application/pdf",
+      ContentLength: 10,
+    });
+    expect([...options.signableHeaders]).toEqual(["content-type", "content-length"]);
+    expect(options.expiresIn).toBe(300);
   });
 
   it("rejects oversized, empty and disallowed files with 422", async () => {
@@ -84,12 +96,14 @@ describe("createPresigner", () => {
       expiresInSeconds: 60,
     });
     const res = await minio.presign({ ...PDF, filename: "a.pdf", size: 10 });
-    expect(res.presign_url).toBe("http://localhost:9000/dev");
     expect(res.s3_key).toMatch(/^attachments\//);
-    const policy = JSON.parse(Buffer.from(String(res.fields?.Policy), "base64").toString());
-    const expires = new Date(policy.expiration).getTime() - Date.now();
-    expect(expires).toBeLessThanOrEqual(60_000);
-    expect(expires).toBeGreaterThan(50_000);
+    const [client, command, options] = lastSign();
+    expect((command as PutObjectCommand).input.Bucket).toBe("dev");
+    expect(options.expiresIn).toBe(60);
+    const endpoint = await (client as S3Client).config.endpoint?.();
+    expect(`${endpoint?.protocol}//${endpoint?.hostname}:${endpoint?.port}`).toBe(
+      "http://localhost:9000"
+    );
   });
 });
 

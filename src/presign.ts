@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
+import {
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { PresignResponse } from "@mono/auth";
 import { AppError } from "./errors.js";
@@ -57,10 +61,11 @@ function sanitize(filename: string): string {
 }
 
 /**
- * Presigned S3 POST for browser → storage uploads. The signed policy pins the
- * content type and size range, so storage itself rejects anything else. The
- * returned `upload_uuid` is part of the key; the app's commit endpoint maps it
- * back to `s3_key`.
+ * Presigned S3 PUT for browser → storage uploads. Content-Type and the exact
+ * Content-Length are signed, so storage itself rejects any other type or size.
+ * PUT, not a POST policy: S3-compatible stores such as Backblaze B2 do not
+ * support browser POST uploads. The returned `upload_uuid` is part of the key;
+ * the app's commit endpoint maps it back to `s3_key`.
  */
 export function createPresigner(opts: PresignerOptions) {
   const s3 = new S3Client({
@@ -68,6 +73,9 @@ export function createPresigner(opts: PresignerOptions) {
     endpoint: opts.endpoint,
     forcePathStyle: opts.forcePathStyle,
     credentials: opts.credentials,
+    // The SDK's default adds x-amz-checksum-* / x-amz-sdk-checksum-algorithm to presigned
+    // URLs, which a browser cannot satisfy and S3-compatible stores may reject.
+    requestChecksumCalculation: "WHEN_REQUIRED",
   });
   const prefix = opts.keyPrefix ?? "uploads";
   const expires = opts.expiresInSeconds ?? 300;
@@ -80,14 +88,17 @@ export function createPresigner(opts: PresignerOptions) {
       }
       const uploadUuid = randomUUID();
       const key = `${prefix}/${uploadUuid}/${sanitize(p.filename)}`;
-      const { url, fields } = await createPresignedPost(s3, {
-        Bucket: opts.bucket,
-        Key: key,
-        Conditions: [["content-length-range", 1, p.maxBytes], { "Content-Type": p.contentType }],
-        Fields: { "Content-Type": p.contentType },
-        Expires: expires,
-      });
-      return { upload_uuid: uploadUuid, s3_key: key, presign_url: url, fields };
+      const url = await getSignedUrl(
+        s3,
+        new PutObjectCommand({
+          Bucket: opts.bucket,
+          Key: key,
+          ContentType: p.contentType,
+          ContentLength: p.size,
+        }),
+        { expiresIn: expires, signableHeaders: new Set(["content-type", "content-length"]) }
+      );
+      return { upload_uuid: uploadUuid, s3_key: key, presign_url: url };
     },
 
     async presignDownload(p: DownloadRequest): Promise<{ url: string; expires_in: number }> {
