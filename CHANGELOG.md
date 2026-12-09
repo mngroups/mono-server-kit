@@ -1,4 +1,10 @@
+# Changelog
 
+## [0.4.2](https://github.com/mngroups/mono-server-kit/compare/v0.4.1...v0.4.2) (2026-12-09)
+
+### Fixed
+
+* presign uploads as a signed PUT so Backblaze B2 accepts them ([#10](https://github.com/mngroups/mono-server-kit/issues/10)) ([ee00670](https://github.com/mngroups/mono-server-kit/commit/ee0067005b0a3f17452e0d3c98c912664f140441))
 
 ## [0.4.1](///compare/v0.4.0...v0.4.1) (2026-11-23)
 
